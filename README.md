@@ -861,6 +861,19 @@ const widget = document.querySelector("donation-widget");
 | `wallet-disconnected` | Fired when wallet is disconnected    | -                                  |
 | `network-switched`    | Fired when user switches networks    | `{ chainId }`                      |
 
+> **Privacy warning — read this before wiring these events to anything.**
+>
+> `donation-completed` carries `{ amount, token, recipient }`. Forwarding that payload to a
+> third-party analytics provider stores the donation amount next to the donor's IP address
+> and cookie, in that provider's records rather than yours. For an organisation under
+> pressure the analytics account is a subpoena target, and the donor never agreed to appear
+> in it.
+>
+> **Do not send `amount`, `token` or `recipient` to third-party analytics.** If you need
+> conversion tracking, fire a valueless event (see the example below) and keep amounts in
+> your own accounting, where they already are. See
+> [Donor privacy: what third parties see](#-donor-privacy-what-third-parties-see).
+
 ### Event Listeners Example
 
 ```html
@@ -881,11 +894,10 @@ const widget = document.querySelector("donation-widget");
     console.log("Token:", event.detail.token.symbol);
     console.log("Recipient:", event.detail.recipient);
 
-    // Send to analytics
-    gtag("event", "donation", {
-      value: event.detail.amount,
-      currency: event.detail.token.symbol,
-    });
+    // Conversion tracking without deanonymizing the donor: report that a donation
+    // happened, never how much, in what, or to whom. Amounts belong in your own
+    // accounting, not in a third party's logs next to the donor's IP.
+    gtag("event", "donation");
   });
 
   // Listen for failed donations
@@ -941,6 +953,8 @@ const widget = document.querySelector("donation-widget");
       const widget = document.getElementById("donationWidget");
       const eventLog = document.getElementById("eventLog");
 
+      // Local debug panel: this payload is rendered into the page and never leaves the
+      // browser. Do not forward it to analytics — see the privacy warning above.
       function logEvent(eventName, data) {
         const timestamp = new Date().toLocaleTimeString();
         const entry = document.createElement("div");
@@ -1162,8 +1176,8 @@ function DonationPage() {
 
     const handleDonationCompleted = (event) => {
       console.log("Donation completed!", event.detail);
-      // Track with your analytics
-      trackDonation(event.detail);
+      // Track the conversion, not the donor: no amount, no token, no recipient.
+      trackDonation();
     };
 
     widget?.addEventListener("donation-completed", handleDonationCompleted);
@@ -1415,12 +1429,75 @@ The main widget component.
 - `getState()` - Get current state
 - `reset()` - Reset widget
 
+## 🕵️ Donor privacy: what third parties see
+
+The widget moves money; it does not hide who moved it. This section states which third parties
+observe a donor and at what moment. It describes the widget **as it is today**, not as we would
+like it to be — if something here is uncomfortable, that is the point of writing it down.
+
+### Per-path visibility
+
+Three payment paths are selected automatically from the token the donor picks.
+
+| Observer | Direct (Polygon USDC) | Same-chain swap (Polygon, non-USDC) | Cross-chain (everything else) |
+| --- | --- | --- | --- |
+| `app.across.to` quote API | not called | not called | sees donor address, recipient address, amount and donor IP, before anything reaches a chain |
+| Uniswap (on-chain, via RPC) | not used | quote and swap on Polygon | not used |
+| RPC provider | donor IP + token balances of the connected address | same | same |
+| Reown / WalletConnect relay | donor IP at wallet connection | same | same |
+| The chain itself | donor address → recipient address, publicly and permanently | donor → router → recipient | donor → relayer → recipient |
+
+The last row is the one that does not go away: on every path the donation is a public,
+permanent link between the donor's address and yours.
+
+### Requests made before the donor does anything
+
+On render — before any click — the widget initialises the wallet connector and fetches the
+chain and token list from `app.across.to`. Both the Reown relay and Across therefore learn the
+visitor's IP address and the fact that this particular donation page was opened, even if the
+visitor only came to read and never donates. This is a known limitation of the current release
+and the next thing on this project's list; it is documented here rather than left for you to
+discover in devtools.
+
+### Where the bundle is served from
+
+The configurator generates a snippet pointing at the Kalapaja-hosted CDN. That host sees a
+request from every visitor of every page that embeds the widget. Because every release is
+published with an SRI hash, **you can serve the bundle from your own domain instead** — copy
+the versioned file and keep the `integrity` attribute exactly as generated. Self-hosting
+removes our logs from the picture; it does not make the bundle unrecognisable in network
+traffic, since the file is large and unique per version.
+
+### Fees
+
+| Path | Fee taken through the widget |
+| --- | --- |
+| Direct (Polygon USDC) | none |
+| Same-chain swap (Polygon) | none taken by the widget; the Uniswap pool fee and up to 0.5% slippage apply |
+| Cross-chain | **0.4%** app fee (`appFee=0.004`), paid to `0x2c1d4e0FB7fe91247C4025A4a97694ed7c3BB8CA`, on top of Across bridge and relayer fees |
+
+The asymmetry is worth stating plainly: donations that arrive on Polygon carry no widget fee,
+donations from any other chain carry 0.4%. Until this change the fee was applied on every
+cross-chain quote but documented nowhere — neither the embedding organisation nor the donor
+could see it.
+
+### What you can do as an integrator
+
+- Serve the bundle from your own domain, with the SRI hash from the release.
+- Do not attach analytics to donation events; if you need conversion counts, count events
+  without their payload.
+- Do not present the widget as anonymous, private or untraceable. On all three paths the
+  donation is publicly linked to the donor's address.
+
 ## 🔒 Security
 
 - The widget never has access to user private keys
 - All wallet interactions use WalletConnect/Reown protocol
 - Cross-chain swaps are executed through Across Protocol's audited smart contracts
-- No personal data is collected or stored
+- The widget itself collects and stores no personal data — but the services it contacts do
+  observe donors, and the payment itself is public on-chain. See
+  [Donor privacy: what third parties see](#-donor-privacy-what-third-parties-see) for who sees
+  what.
 
 ## 🤝 Contributing
 
